@@ -15,22 +15,13 @@ jobs:
           ref: main
           persist-credentials: false
 
-      # This is needed to get all changes from develop in the PR
-      # It won't work if we checkout from develop, see https://github.com/peter-evans/create-pull-request/issues/2841
-      # See https://github.com/peter-evans/create-pull-request/blob/main/docs/examples.md#keep-a-branch-up-to-date-with-another
-      - name: Fetch develop branch
-        run: |
-          git fetch origin develop:develop
-          git reset --hard develop
-
       - name: Create release draft
         uses: release-drafter/release-drafter@b1476f6e6eb133afa41ed8589daba6dc69b4d3f5 # v6.1.0
         id: release-drafter
         with:
-          # release-drafter should be based on develop to get the correct content as pull requests are merged into develop
-          # Note that the target commitish of the release should be updated to refs/heads/main when published
-          # (Otherwise the tag will point to the last commit on develop branch instead of the last commit of main branch)
-          commitish: refs/heads/develop
+          # The release content is the pull requests merged into main since the previous release.
+          # The publish workflow re-pins the tag to refs/heads/main so it includes this release pull request's merge commit.
+          commitish: refs/heads/main
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
