@@ -41,6 +41,8 @@ window.addEventListener('DOMContentLoaded',
                 var dataOrderAmount = await responseOrderAmount.json();
                 purchase_amount = dataOrderAmount.purchase_amount;
 
+                openInPage = null;
+
                 var response = await fetch(almaContext.almaUrl.plans_url);
                 var data = await response.json();
                 almaPaymentMethods = data.plans;
@@ -92,6 +94,9 @@ window.addEventListener('DOMContentLoaded',
 
         var checkoutEvents = [];
 
+        /* The Alma option whose In-Page frame is open, with the billing country it was initialized with */
+        var openInPage = null;
+
         function addCheckoutEvent(event) {
             document
                 .querySelector(almaContext.selector.submitPayment)
@@ -118,7 +123,10 @@ window.addEventListener('DOMContentLoaded',
         var paymentOptions = document.querySelectorAll(almaContext.selector.paymentOptions);
 
         paymentOptions.forEach(function (paymentOption) {
-            paymentOption.addEventListener('click', removeCheckoutEvents);
+            paymentOption.addEventListener('click', function () {
+                openInPage = null;
+                removeCheckoutEvents();
+            });
         });
 
         /*
@@ -135,27 +143,26 @@ window.addEventListener('DOMContentLoaded',
             window.location = body.url;
         }
 
-        async function inPageInitialize(inPageContainer, installments_count, deferred_days, captureMethod) {
+        async function inPageInitialize(inPageContainer, installments_count, deferred_days, captureMethod, billingCountry) {
             return Alma.InPage.initialize(
-                {
-                    merchantId: almaContext.merchantId,
-                    amountInCents: purchase_amount,
-                    installmentsCount: installments_count,
-                    deferredDays: deferred_days,
-                    deferredMonths: 0,
-                    selector: "#" + inPageContainer,
-                    locale: almaContext.locale.slice(0, 2),
-                    environment: almaContext.almaMode,
-                    captureMethod: captureMethod
-                }
+                almaInPageBillingCountry.withBillingCountry(
+                    {
+                        merchantId: almaContext.merchantId,
+                        amountInCents: purchase_amount,
+                        installmentsCount: installments_count,
+                        deferredDays: deferred_days,
+                        deferredMonths: 0,
+                        selector: "#" + inPageContainer,
+                        locale: almaContext.locale.slice(0, 2),
+                        environment: almaContext.almaMode,
+                        captureMethod: captureMethod
+                    },
+                    billingCountry
+                )
             );
         }
 
-        /**
-         * Open a payment option and hide the others
-         * @param  {Object} t a JS selector
-         */
-        async function toggle(t) {
+        function removeInPageFrames() {
             var inPages = document.querySelectorAll('[id$="-inpage"]');
             inPages.forEach(function (inPage) {
                 if (inPage.firstChild) {
@@ -164,6 +171,86 @@ window.addEventListener('DOMContentLoaded',
                         .remove();
                 }
             });
+        }
+
+        async function openInPageFrame(t) {
+            var installments_count = parseInt(t.getAttribute('data-installments'));
+            var deferred_days = parseInt(t.getAttribute('data-deferred-days'));
+            var alma_payment_method = t.getAttribute('data-alma-payment-method');
+            var captureMethod = t.getAttribute('data-captureMethod');
+            var billingCountry = almaInPageBillingCountry.read(document);
+
+            openInPage = { option: t, billingCountry: billingCountry };
+
+            await inPageInitialize(
+                t.id + "-inpage",
+                installments_count,
+                deferred_days,
+                captureMethod,
+                billingCountry
+            )
+                .then(function (inPage) {
+                    var checkoutInpageCall = async function () {
+                        if (checkoutInpageCallInProgress) {
+                            return;
+                        }
+                        checkoutInpageCallInProgress = true;
+                        var ajaxInPageResponse = await fetch(almaContext.almaUrl.inPageCheckoutUrl + '?alma_payment_method=' + alma_payment_method + '&deferred_days=' + deferred_days + '&installments=' + installments_count);
+                        var inPagePaymentResponse = await ajaxInPageResponse.json();
+                        switch (ajaxInPageResponse.status) {
+                            case 200:
+                                $.spinner()
+                                    .start();
+                                inPage.startPayment({
+                                    paymentId: inPagePaymentResponse.payment_id,
+                                    onUserCloseModal: () => {
+                                        $.spinner()
+                                            .stop();
+                                    }
+                                });
+                                checkoutInpageCallInProgress = false;
+                                break;
+                            case 400:
+                                displayMismatchMessage(inPagePaymentResponse);
+                                checkoutInpageCallInProgress = false;
+                                break;
+                            case 500:
+                                displayAlmaErrors(inPagePaymentResponse.error, 'payment-method-not-found-message');
+                                checkoutInpageCallInProgress = false;
+                                break;
+                            default:
+                                displayAlmaErrors(ajaxInPageResponse.status, 'payment-error');
+                                checkoutInpageCallInProgress = false;
+                        }
+                    };
+
+                    checkoutEvents.push(checkoutInpageCall);
+                    addCheckoutEvent(checkoutInpageCall);
+                });
+        }
+
+        /*
+         * SFRA fills the billing address form without change events when the customer picks a saved address:
+         * after any change on the page, the country is read again once SFRA has filled the form.
+         */
+        document.addEventListener('change', function () {
+            setTimeout(async function () {
+                if (!openInPage || almaInPageBillingCountry.read(document) === openInPage.billingCountry) {
+                    return;
+                }
+                removeInPageFrames();
+                removeCheckoutEvents();
+                await openInPageFrame(openInPage.option);
+            }, 0);
+        });
+
+        /**
+         * Open a payment option and hide the others
+         * @param  {Object} t a JS selector
+         */
+        async function toggle(t) {
+            removeInPageFrames();
+            openInPage = null;
 
 
             removeCheckoutEvents();
@@ -180,55 +267,10 @@ window.addEventListener('DOMContentLoaded',
 
                 var installments_count = parseInt(t.getAttribute('data-installments'));
                 var deferred_days = parseInt(t.getAttribute('data-deferred-days'));
-                var alma_payment_method = t.getAttribute('data-alma-payment-method');
                 var in_page = t.getAttribute('data-in-page') === 'true';
-                var captureMethod = t.getAttribute('data-captureMethod');
 
                 if (in_page) {
-                    await inPageInitialize(
-                        t.id + "-inpage",
-                        installments_count,
-                        deferred_days,
-                        captureMethod
-                    )
-                        .then(function (inPage) {
-                            var checkoutInpageCall = async function () {
-                                if (checkoutInpageCallInProgress) {
-                                    return;
-                                }
-                                checkoutInpageCallInProgress = true;
-                                var ajaxInPageResponse = await fetch(almaContext.almaUrl.inPageCheckoutUrl + '?alma_payment_method=' + alma_payment_method + '&deferred_days=' + deferred_days + '&installments=' + installments_count);
-                                var inPagePaymentResponse = await ajaxInPageResponse.json();
-                                switch (ajaxInPageResponse.status) {
-                                    case 200:
-                                        $.spinner()
-                                            .start();
-                                        inPage.startPayment({
-                                            paymentId: inPagePaymentResponse.payment_id,
-                                            onUserCloseModal: () => {
-                                                $.spinner()
-                                                    .stop();
-                                            }
-                                        });
-                                        checkoutInpageCallInProgress = false;
-                                        break;
-                                    case 400:
-                                        displayMismatchMessage(inPagePaymentResponse);
-                                        checkoutInpageCallInProgress = false;
-                                        break;
-                                    case 500:
-                                        displayAlmaErrors(inPagePaymentResponse.error, 'payment-method-not-found-message');
-                                        checkoutInpageCallInProgress = false;
-                                        break;
-                                    default:
-                                        displayAlmaErrors(ajaxInPageResponse.status, 'payment-error');
-                                        checkoutInpageCallInProgress = false;
-                                }
-                            };
-
-                            checkoutEvents.push(checkoutInpageCall);
-                            addCheckoutEvent(checkoutInpageCall);
-                        });
+                    await openInPageFrame(t);
                 } else {
                     activeElt.parentNode.innerHTML = '<div class="alma-lds-ring"><div></div><div></div><div></div><div></div></div>';
                     await redirectToPaymentPage(installments_count, deferred_days);

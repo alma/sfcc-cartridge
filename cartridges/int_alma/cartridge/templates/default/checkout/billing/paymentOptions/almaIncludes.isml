@@ -64,4 +64,5 @@
         });
 </script>
 
+<script src="${URLUtils.staticURL('/js/almaInPageBillingCountry.js')}"></script>
 <script src="${URLUtils.staticURL('/js/almaCheckout.js')}"></script>
