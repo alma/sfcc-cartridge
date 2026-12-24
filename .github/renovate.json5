@@ -3,7 +3,6 @@
   "extends": [ "github>alma/renovate:defaults.json5" ],
   "enabledManagers": [ "github-actions", "npm" ],
   "reviewers": [ "team:squad-e-commerce-integrations" ],
-  "baseBranches": [ "develop" ],
   "packageRules": [
     {
       "matchManagers": [ "npm" ],
